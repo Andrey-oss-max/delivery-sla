@@ -44,6 +44,8 @@ CREATE TABLE IF NOT EXISTS orders (
     delivered_at  DATETIME    NULL,
     status        ENUM('delivered', 'in_transit', 'cancelled') NOT NULL,
     reschedule_to DATETIME    NULL,
+    rescheduled_at DATETIME   NULL,          -- когда последний раз изменён перенос
+    rescheduled_by VARCHAR(64) NULL,         -- кто перенёс: клиент API или файл реестра
     batch_id      INT         NULL,
     CONSTRAINT fk_orders_zone  FOREIGN KEY (zone_id)  REFERENCES zone (id),
     CONSTRAINT fk_orders_batch FOREIGN KEY (batch_id) REFERENCES import_batch (id) ON DELETE SET NULL,

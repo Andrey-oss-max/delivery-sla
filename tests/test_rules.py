@@ -90,3 +90,15 @@ def test_several_errors_are_collected():
 ])
 def test_parse_dt_formats(text, expected):
     assert parse_dt(text) == expected
+
+
+def test_reschedule_limit_boundary():
+    # заказ создан 2026-11-02 10:00: ровно 14 дней - можно, на минуту больше - нельзя
+    assert errors(status="in_transit", delivered_at="", reschedule_to="2026-11-16 10:00") == []
+    assert errors(status="in_transit", delivered_at="", reschedule_to="2026-11-16 10:01") == [
+        "перенос более чем на 14 дней после создания"]
+
+
+def test_reschedule_to_2030_from_review_is_rejected():
+    assert errors(status="in_transit", delivered_at="", reschedule_to="2030-01-01 10:00") == [
+        "перенос более чем на 14 дней после создания"]

@@ -35,6 +35,9 @@ class Order:
     delivered_at: Optional[datetime] = None
     # новое время, согласованное с клиентом по его просьбе: срок SLA переносится на него
     reschedule_to: Optional[datetime] = None
+    # когда и кто последним изменил перенос (заполняет сервис, не входная строка)
+    rescheduled_at: Optional[datetime] = None
+    rescheduled_by: Optional[str] = None
 
 
 @dataclass(frozen=True)

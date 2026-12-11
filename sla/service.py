@@ -1,7 +1,7 @@
 """Сценарии конвейера: приём строк заказов (проверка -> запись) и пересчёт SLA с агрегацией.
 Хранилище, календарь и время передаются параметрами."""
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 
 from .calendar import WorkCalendar
@@ -23,9 +23,20 @@ def raw_line(row: dict) -> str:
     return ";".join(str(v or "") for v in row.values())
 
 
+def mark_reschedule(order, old, now: datetime, actor: str):
+    """Кто и когда перенёс срок: при новом или изменённом переносе - сейчас и этот клиент,
+    при том же переносе - прежние отметки, без переноса - пусто."""
+    if order.reschedule_to is None:
+        return replace(order, rescheduled_at=None, rescheduled_by=None)
+    if old is not None and old.reschedule_to == order.reschedule_to:
+        return replace(order, rescheduled_at=old.rescheduled_at, rescheduled_by=old.rescheduled_by)
+    return replace(order, rescheduled_at=now, rescheduled_by=actor[:64])
+
+
 def ingest(rows, repo, now: datetime, source: str = "api", kind: str = "api",
-           validate=validate_row) -> IngestReport:
-    """rows: список (номер строки, словарь полей). Повтор номера заказа в одном пакете отклоняется."""
+           validate=validate_row, actor: str = None) -> IngestReport:
+    """rows: список (номер строки, словарь полей). Повтор номера заказа в одном пакете отклоняется.
+    actor - кто передал данные (клиент API); по умолчанию - источник пакета."""
     zones = repo.zones()
     batch = repo.start_batch(source, kind)
     report = IngestReport()
@@ -40,6 +51,8 @@ def ingest(rows, repo, now: datetime, source: str = "api", kind: str = "api",
             continue
         first_line[order.order_no] = line_no
         good.append(order)
+    old = repo.find_orders([o.order_no for o in good])
+    good = [mark_reschedule(o, old.get(o.order_no), now, actor or source) for o in good]
     report.added, report.updated = repo.upsert_orders(good, batch)
     report.accepted = len(good)
     repo.add_rejected(batch, report.rejected)
