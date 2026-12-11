@@ -16,6 +16,7 @@ class Repository(Protocol):
     def zones(self) -> dict: ...
     def upsert_zones(self, zones: Iterable[Zone]) -> tuple: ...
     def holidays(self) -> frozenset: ...
+    def working_weekends(self) -> frozenset: ...
     def start_batch(self, source: str, kind: str) -> int: ...
     def finish_batch(self, batch_id: int, accepted: int, rejected: int) -> None: ...
     def upsert_orders(self, orders: Iterable[Order], batch_id: Optional[int]) -> tuple: ...
@@ -40,9 +41,10 @@ def _daily_row(day, zone, s: Summary) -> dict:
 
 
 class InMemoryRepository:
-    def __init__(self, zones: Iterable[Zone] = (), holidays: Iterable[date] = ()):
+    def __init__(self, zones: Iterable[Zone] = (), holidays: Iterable[date] = (), workdays: Iterable[date] = ()):
         self._zones = {z.code: z for z in zones}
         self._holidays = frozenset(holidays)
+        self._workdays = frozenset(workdays)
         self._orders = {}
         self._results = {}
         self._daily = {}
@@ -64,6 +66,9 @@ class InMemoryRepository:
 
     def holidays(self):
         return self._holidays
+
+    def working_weekends(self):
+        return self._workdays
 
     def start_batch(self, source, kind):
         self._batches.append({"source": source, "kind": kind, "accepted": None, "rejected": None})
@@ -230,6 +235,12 @@ class MysqlRepository:
     def holidays(self):
         def go(cur):
             cur.execute("SELECT day FROM holiday")
+            return frozenset(r["day"] for r in cur.fetchall())
+        return self._run(go)
+
+    def working_weekends(self):
+        def go(cur):
+            cur.execute("SELECT day FROM working_weekend")
             return frozenset(r["day"] for r in cur.fetchall())
         return self._run(go)
 

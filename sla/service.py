@@ -49,9 +49,13 @@ def ingest(rows, repo, now: datetime, source: str = "api", kind: str = "api",
     return report
 
 
+def work_calendar(repo) -> WorkCalendar:
+    return WorkCalendar(holidays=repo.holidays(), workdays=repo.working_weekends())
+
+
 def recompute(repo, now: datetime, calendar: WorkCalendar = None) -> dict:
     """Шаг агрегации: исход SLA по каждому заказу и сводка по дням и зонам. Возвращает сводку."""
-    calendar = calendar or WorkCalendar(holidays=repo.holidays())
+    calendar = calendar or work_calendar(repo)
     zones = repo.zones()
     results = [evaluate(o, zones[o.zone], calendar, now) for o in repo.orders()]
     daily = by_day_zone(results)
@@ -60,3 +64,20 @@ def recompute(repo, now: datetime, calendar: WorkCalendar = None) -> dict:
     log.info("пересчёт SLA на %s: заказов %d, строк сводки %d", now.strftime("%Y-%m-%d %H:%M"),
              len(results), len(daily))
     return daily
+
+
+def recompute_orders(repo, now: datetime, order_nos, calendar: WorkCalendar = None) -> list:
+    """Пересчёт только указанных заказов и тех строк сводки (день, зона), которых они касаются, -
+    вместо пересчёта всей базы после каждого заказа из API. Возвращает результаты этих заказов."""
+    calendar = calendar or work_calendar(repo)
+    zones = repo.zones()
+    orders = repo.find_orders(order_nos)
+    affected = {(r.day, r.zone) for r in repo.results_for(order_nos)}   # где заказ был раньше
+    results = [evaluate(o, zones[o.zone], calendar, now) for o in orders.values()]
+    repo.save_results(results, replace=False)
+    affected |= {(r.day, r.zone) for r in results}
+    daily = {}
+    for day, zone in affected:
+        daily.update(by_day_zone(repo.results(day, day, zone)))
+    repo.save_daily(daily, keys=affected)
+    return results
