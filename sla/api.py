@@ -1,9 +1,13 @@
-"""HTTP API и страница дашборда на FastAPI. Хранилище приходит зависимостью get_repo."""
+"""HTTP API и страница дашборда на FastAPI. Хранилище приходит зависимостью get_repo.
+
+Чтение (сводки, дашборд, список заказов) открыто. Изменение данных - только с ключом API в заголовке
+X-API-Key: ключи и имена клиентов задаются переменной окружения API_KEYS."""
+import secrets
 from datetime import date, datetime
 from pathlib import Path
 from typing import Optional
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -48,6 +52,17 @@ def create_app(get_repo, settings: Settings) -> FastAPI:
     app = FastAPI(title="SLA доставки", description="Конвейер агрегации заказов и расчёта SLA доставки")
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
+
+    def api_client(x_api_key: Optional[str] = Header(None, description="ключ API клиента")) -> str:
+        """Имя клиента по ключу. Без настроенных ключей изменение данных закрыто полностью."""
+        clients = settings.clients()
+        if not clients:
+            raise HTTPException(503, "изменение данных закрыто: на сервере не задан API_KEYS")
+        for key, name in clients.items():
+            if x_api_key and secrets.compare_digest(x_api_key.encode(), key.encode()):
+                return name
+        raise HTTPException(401, "нужен действующий ключ API в заголовке X-API-Key",
+                            headers={"WWW-Authenticate": "X-API-Key"})
 
     def period(date_from: Optional[date] = Query(None, alias="from"),
                date_to: Optional[date] = Query(None, alias="to"), zone: Optional[str] = None):
@@ -94,24 +109,25 @@ def create_app(get_repo, settings: Settings) -> FastAPI:
         return repo.rejected(limit)
 
     @app.get("/api/orders")
-    def orders(repo=Depends(get_repo)):
-        """Все заказы с рассчитанным сроком и исходом SLA - для выгрузки в 1С."""
-        results = {r.order_no: r for r in repo.results()}
-        rows = []
-        for o in repo.orders():
-            r = results.get(o.order_no)
-            rows.append({**{k: (v.isoformat() if isinstance(v, datetime) else v) for k, v in o.__dict__.items()},
-                         "deadline": r.deadline.isoformat() if r else None,
-                         "outcome": r.outcome if r else None})
-        return rows
+    def orders(response: Response, limit: int = Query(1000, ge=1, le=5000), offset: int = Query(0, ge=0),
+               repo=Depends(get_repo)):
+        """Заказы с рассчитанным сроком и исходом SLA - для выгрузки в 1С, постранично.
+        Всего заказов - в заголовке X-Total-Count."""
+        page, total = repo.orders_page(limit, offset)
+        response.headers["X-Total-Count"] = str(total)
+        return [{**{k: (v.isoformat() if isinstance(v, datetime) else v) for k, v in o.__dict__.items()},
+                 "deadline": deadline.isoformat() if deadline else None, "outcome": outcome}
+                for o, deadline, outcome in page]
 
     @app.post("/api/orders", status_code=201)
-    def add_order(body: OrderIn, repo=Depends(get_repo)):
-        rep = service.ingest([(1, _row_from_body(body))], repo, settings.now(), source="api", kind="api")
+    def add_order(body: OrderIn, repo=Depends(get_repo), client: str = Depends(api_client)):
+        now = settings.now()
+        rep = service.ingest([(1, _row_from_body(body))], repo, now, source=f"api: {client}", kind="api",
+                             actor=client)
         if rep.rejected:
             raise HTTPException(422, rep.rejected[0][3])
-        service.recompute(repo, settings.now())
-        res = next(r for r in repo.results() if r.order_no == body.order_no)
+        # пересчитываются только этот заказ и его строка сводки, а не вся база
+        res = service.recompute_orders(repo, now, [body.order_no])[0]
         return {"order_no": res.order_no, "deadline": res.deadline.isoformat(), "outcome": res.outcome,
                 "added": rep.added, "updated": rep.updated}
 

@@ -8,7 +8,12 @@ from sla.repository import InMemoryRepository
 from sla.settings import Settings
 from helpers import NOW, ZONES, row
 
-SETTINGS = Settings(report_now=NOW.isoformat())
+KEY = {"X-API-Key": "test-key-1c"}
+SETTINGS = Settings(report_now=NOW.isoformat(), api_keys="1c:test-key-1c,operator:test-key-op")
+
+
+def post(c, body, headers=KEY):
+    return c.post("/api/orders", headers=headers, json=body)
 
 
 def make_client():
@@ -33,8 +38,8 @@ def test_filter_by_zone_and_period():
 
 def test_post_order_in_russian_values():
     c, repo = make_client()
-    r = c.post("/api/orders", json={"order_no": "A3", "channel": "телефон", "zone": "OBL", "tariff": "стандарт",
-                                    "created_at": "2026-11-05T09:00", "status": "в пути"})
+    r = post(c, {"order_no": "A3", "channel": "телефон", "zone": "OBL", "tariff": "стандарт",
+                 "created_at": "2026-11-05T09:00", "status": "в пути"})
     assert r.status_code == 201
     assert r.json()["deadline"] == "2026-11-10T21:00:00" and r.json()["outcome"] == "in_progress"
     assert len(repo.orders()) == 3
@@ -42,15 +47,15 @@ def test_post_order_in_russian_values():
 
 def test_post_invalid_order_gives_reason():
     c, _ = make_client()
-    r = c.post("/api/orders", json={"order_no": "A4", "channel": "сайт", "zone": "CTR", "tariff": "экспресс",
-                                    "created_at": "2026-11-05T09:00", "delivered_at": "2026-11-05T08:00",
-                                    "status": "доставлен"})
+    r = post(c, {"order_no": "A4", "channel": "сайт", "zone": "CTR", "tariff": "экспресс",
+                 "created_at": "2026-11-05T09:00", "delivered_at": "2026-11-05T08:00",
+                 "status": "доставлен"})
     assert r.status_code == 422 and r.json()["detail"] == "доставка раньше создания"
 
 
 def test_post_malformed_body_gives_422():
     c, _ = make_client()
-    assert c.post("/api/orders", json={"order_no": "A5", "created_at": "вчера"}).status_code == 422
+    assert c.post("/api/orders", headers=KEY, json={"order_no": "A5", "created_at": "вчера"}).status_code == 422
 
 
 def test_late_and_by_zone():
@@ -81,3 +86,59 @@ def test_orders_list_for_1c():
     assert (a2["channel"], a2["zone"], a2["status"]) == ("site", "CTR", "delivered")
     assert a2["created_at"] == "2026-11-02T10:00:00" and a2["reschedule_to"] is None
     assert a2["deadline"] == "2026-11-02T13:00:00" and a2["outcome"] == "late"
+
+
+ORDER = {"order_no": "A9", "channel": "сайт", "zone": "CTR", "tariff": "экспресс", "created_at": "2026-11-05T09:00",
+         "status": "доставлен", "delivered_at": "2026-11-05T11:00"}
+
+
+def test_post_without_key_is_refused_and_changes_nothing():
+    c, repo = make_client()
+    assert c.post("/api/orders", json=ORDER).status_code == 401
+    assert c.post("/api/orders", headers={"X-API-Key": "wrong-key"}, json=ORDER).status_code == 401
+    assert len(repo.orders()) == 2
+
+
+def test_key_from_review_cannot_rewrite_outcome_without_key():
+    """Из отзыва: повторная отправка с тем же номером меняла «вовремя» на «просрочен». Без ключа - нельзя."""
+    c, repo = make_client()
+    late = dict(ORDER, order_no="A1", delivered_at="2026-11-05T20:00")
+    assert c.post("/api/orders", json=late).status_code == 401
+    assert next(r for r in repo.results() if r.order_no == "A1").outcome == "on_time"
+
+
+def test_post_closed_when_keys_not_configured():
+    repo = make_client()[1]
+    c = TestClient(create_app(lambda: repo, Settings(report_now=NOW.isoformat())))
+    assert c.post("/api/orders", headers=KEY, json=ORDER).status_code == 503
+
+
+def test_reschedule_records_client_and_time():
+    c, repo = make_client()
+    body = dict(ORDER, status="в пути", delivered_at=None, reschedule_to="2026-11-06T12:00")
+    assert c.post("/api/orders", headers={"X-API-Key": "test-key-op"}, json=body).status_code == 201
+    o = repo.find_orders(["A9"])["A9"]
+    assert (o.rescheduled_by, o.rescheduled_at) == ("operator", NOW)
+
+
+def test_reschedule_too_far_is_rejected():
+    c, _ = make_client()
+    body = dict(ORDER, status="в пути", delivered_at=None, reschedule_to="2030-01-01T12:00")
+    r = c.post("/api/orders", headers=KEY, json=body)
+    assert r.status_code == 422 and r.json()["detail"] == "перенос более чем на 14 дней после создания"
+
+
+def test_orders_are_paged_with_total_header():
+    c, _ = make_client()
+    r = c.get("/api/orders?limit=1&offset=1")
+    assert r.headers["x-total-count"] == "2" and [x["order_no"] for x in r.json()] == ["A2"]
+    assert r.json()[0]["outcome"] == "late"
+    assert c.get("/api/orders?limit=0").status_code == 422
+
+
+def test_post_updates_only_its_summary_row():
+    c, repo = make_client()
+    before = {(row["day"], row["zone"]): row["total"] for row in repo.daily()}
+    assert c.post("/api/orders", headers=KEY, json=ORDER).status_code == 201
+    after = {(row["day"], row["zone"]): row["total"] for row in repo.daily()}
+    assert after == {**before, (date(2026, 11, 5), "CTR"): 1}
