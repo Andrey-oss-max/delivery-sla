@@ -18,7 +18,7 @@
 | Хранение | MySQL 8.4: 7 таблиц, отклонённые строки с причиной | `db/init.sql`, `sla/repository.py` |
 | Отчёт | консоль, CSV для учётной системы, дашборд, `GET /api/orders` для 1С | `sla/cli.py`, `sla/api.py`, `sla/templates/dashboard.html` |
 | 1С | конфигурация «SLA доставки»: заказы, зоны, сводка SLA, обмен по HTTP | `onec/src/` |
-| Тесты | 118 тестов трёх уровней | `tests/` |
+| Тесты | 119 тестов трёх уровней | `tests/` |
 
 ```mermaid
 flowchart LR
@@ -126,7 +126,7 @@ docker compose run --rm app python -m sla.cli report --from 2026-10-26 --to 2026
 
 ## Доступ к API
 
-Чтение открыто: дашборд, сводки, `GET /api/orders`. **Изменение данных** (`POST /api/orders`) — только с ключом
+Чтение открыто: дашборд, сводки, `GET /api/orders`. **Изменение данных** (`POST /api/orders`) и полный пересчёт (`POST /api/recompute`) — только с ключом
 API в заголовке `X-API-Key`. Ключи задаются в `.env` переменной `API_KEYS` в виде `имя_клиента:ключ` через запятую:
 
 ```
@@ -138,6 +138,7 @@ API_KEYS=1c:Sla_1c_key_2026,operator:Sla_op_key_2026
 | ключ не передан или неверный | `401` «нужен действующий ключ API в заголовке X-API-Key» |
 | на сервере не задан `API_KEYS` | `503` — изменение данных закрыто полностью |
 | ключ верный | `201`, заказ принят; имя клиента записывается как автор переноса срока |
+| ключ верный, `POST /api/recompute` | `200`, пересчитаны все заказы и сводки |
 
 ```bash
 curl -X POST http://localhost:8000/api/orders -H "X-API-Key: Sla_op_key_2026" -H "Content-Type: application/json" \
@@ -147,6 +148,9 @@ curl -X POST http://localhost:8000/api/orders -H "X-API-Key: Sla_op_key_2026" -H
 Новый заказ из API пересчитывает только себя и свою строку сводки (день, зона), а не всю базу. Список заказов
 `GET /api/orders` отдаётся страницами: `limit` (по умолчанию 1000, не больше 5000) и `offset`; всего заказов — в
 заголовке `X-Total-Count`.
+
+Кнопка «Пересчитать SLA» на дашборде при первом нажатии спрашивает ключ и хранит его только до закрытия
+вкладки; при неверном ключе показывает причину отказа и спросит ключ снова.
 
 ## Команды конвейера
 
@@ -184,8 +188,8 @@ curl -X POST http://localhost:8000/api/orders -H "X-API-Key: Sla_op_key_2026" -H
 ## Тесты
 
 ```bash
-docker compose run --rm --build --no-deps app pytest -v     # без базы: 108 passed, 10 skipped
-docker compose --profile test run --rm --build test           # с MySQL: 118 passed
+docker compose run --rm --build --no-deps app pytest -v     # без базы: 109 passed, 10 skipped
+docker compose --profile test run --rm --build test           # с MySQL: 119 passed
 docker compose run --rm --no-deps app flake8 sla tests kit t05_orders_sla
 ```
 

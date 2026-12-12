@@ -174,8 +174,18 @@ document.getElementById("filters").addEventListener("submit", e => {
   history.replaceState(null, "", q ? "?" + q : location.pathname);   // ссылку с фильтрами можно отправить
   load();
 });
+// пересчёт всех заказов - только с ключом API; ключ спрашивается один раз и живёт до закрытия вкладки
 document.getElementById("recompute").addEventListener("click", async () => {
-  await fetch("/api/recompute", { method: "POST" }); load();
+  let key = sessionStorage.getItem("apiKey") || prompt("Ключ API для пересчёта SLA");
+  if (!key) return;
+  const r = await fetch("/api/recompute", { method: "POST", headers: { "X-API-Key": key } });
+  if (!r.ok) {
+    sessionStorage.removeItem("apiKey");
+    alert("Пересчёт не выполнен: " + ((await r.json()).detail || r.status));
+    return;
+  }
+  sessionStorage.setItem("apiKey", key);
+  load();
 });
 load();
 </script>

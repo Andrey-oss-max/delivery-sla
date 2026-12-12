@@ -142,3 +142,11 @@ def test_post_updates_only_its_summary_row():
     assert c.post("/api/orders", headers=KEY, json=ORDER).status_code == 201
     after = {(row["day"], row["zone"]): row["total"] for row in repo.daily()}
     assert after == {**before, (date(2026, 11, 5), "CTR"): 1}
+
+
+def test_recompute_requires_key():
+    c, _ = make_client()
+    assert c.post("/api/recompute").status_code == 401
+    assert c.post("/api/recompute", headers={"X-API-Key": "wrong-key"}).status_code == 401
+    r = c.post("/api/recompute", headers=KEY)
+    assert r.status_code == 200 and r.json()["rows"] == 1

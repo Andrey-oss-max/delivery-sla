@@ -1,7 +1,7 @@
 """HTTP API и страница дашборда на FastAPI. Хранилище приходит зависимостью get_repo.
 
-Чтение (сводки, дашборд, список заказов) открыто. Изменение данных - только с ключом API в заголовке
-X-API-Key: ключи и имена клиентов задаются переменной окружения API_KEYS."""
+Чтение (сводки, дашборд, список заказов) открыто. Изменение данных и пересчёт всех заказов - только с ключом
+API в заголовке X-API-Key: ключи и имена клиентов задаются переменной окружения API_KEYS."""
 import secrets
 from datetime import date, datetime
 from pathlib import Path
@@ -132,7 +132,8 @@ def create_app(get_repo, settings: Settings) -> FastAPI:
                 "added": rep.added, "updated": rep.updated}
 
     @app.post("/api/recompute")
-    def recompute(repo=Depends(get_repo)):
+    def recompute(repo=Depends(get_repo), client: str = Depends(api_client)):
+        """Пересчёт всех заказов - тяжёлая операция, меняет сводки: только с ключом API."""
         daily_rows = service.recompute(repo, settings.now())
         return {"rows": len(daily_rows)}
 
