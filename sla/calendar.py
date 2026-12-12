@@ -6,11 +6,12 @@ from datetime import date, datetime, time, timedelta
 @dataclass(frozen=True)
 class WorkCalendar:
     holidays: frozenset = field(default_factory=frozenset)
+    workdays: frozenset = field(default_factory=frozenset)   # рабочие субботы и воскресенья по переносу
     cutoff: time = time(14, 0)    # заказ после отсечки начинают собирать на следующий рабочий день
     day_end: time = time(21, 0)   # до этого времени курьеры доставляют в рабочий день
 
     def is_working(self, d: date) -> bool:
-        return d.weekday() < 5 and d not in self.holidays
+        return (d.weekday() < 5 or d in self.workdays) and d not in self.holidays
 
     def next_working(self, d: date) -> date:
         d += timedelta(days=1)

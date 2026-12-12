@@ -16,13 +16,17 @@ class Repository(Protocol):
     def zones(self) -> dict: ...
     def upsert_zones(self, zones: Iterable[Zone]) -> tuple: ...
     def holidays(self) -> frozenset: ...
+    def working_weekends(self) -> frozenset: ...
     def start_batch(self, source: str, kind: str) -> int: ...
     def finish_batch(self, batch_id: int, accepted: int, rejected: int) -> None: ...
     def upsert_orders(self, orders: Iterable[Order], batch_id: Optional[int]) -> tuple: ...
     def add_rejected(self, batch_id: Optional[int], items: Iterable[tuple]) -> None: ...
     def orders(self) -> list: ...
-    def save_results(self, results: Iterable[SlaResult]) -> None: ...
-    def save_daily(self, rows: dict) -> None: ...
+    def find_orders(self, order_nos: Iterable[str]) -> dict: ...
+    def orders_page(self, limit: int, offset: int) -> tuple: ...
+    def save_results(self, results: Iterable[SlaResult], replace: bool = True) -> None: ...
+    def results_for(self, order_nos: Iterable[str]) -> list: ...
+    def save_daily(self, rows: dict, keys=None) -> None: ...
     def results(self, date_from=None, date_to=None, zone=None) -> list: ...
     def daily(self, date_from=None, date_to=None, zone=None) -> list: ...
     def late_orders(self, limit=10, date_from=None, date_to=None, zone=None) -> list: ...
@@ -40,9 +44,10 @@ def _daily_row(day, zone, s: Summary) -> dict:
 
 
 class InMemoryRepository:
-    def __init__(self, zones: Iterable[Zone] = (), holidays: Iterable[date] = ()):
+    def __init__(self, zones: Iterable[Zone] = (), holidays: Iterable[date] = (), workdays: Iterable[date] = ()):
         self._zones = {z.code: z for z in zones}
         self._holidays = frozenset(holidays)
+        self._workdays = frozenset(workdays)
         self._orders = {}
         self._results = {}
         self._daily = {}
@@ -64,6 +69,9 @@ class InMemoryRepository:
 
     def holidays(self):
         return self._holidays
+
+    def working_weekends(self):
+        return self._workdays
 
     def start_batch(self, source, kind):
         self._batches.append({"source": source, "kind": kind, "accepted": None, "rejected": None})
@@ -92,11 +100,31 @@ class InMemoryRepository:
     def orders(self):
         return list(self._orders.values())
 
-    def save_results(self, results):
-        self._results = {r.order_no: r for r in results}
+    def find_orders(self, order_nos):
+        return {no: self._orders[no] for no in order_nos if no in self._orders}
 
-    def save_daily(self, rows):
-        self._daily = {k: _daily_row(k[0], k[1], s) for k, s in rows.items()}
+    def orders_page(self, limit, offset):
+        nos = list(self._orders)
+        page = []
+        for no in nos[offset:offset + limit]:
+            r = self._results.get(no)
+            page.append((self._orders[no], r.deadline if r else None, r.outcome if r else None))
+        return page, len(nos)
+
+    def save_results(self, results, replace=True):
+        new = {r.order_no: r for r in results}
+        self._results = new if replace else {**self._results, **new}
+
+    def results_for(self, order_nos):
+        return [self._results[no] for no in order_nos if no in self._results]
+
+    def save_daily(self, rows, keys=None):
+        new = {k: _daily_row(k[0], k[1], s) for k, s in rows.items()}
+        if keys is None:
+            self._daily = new
+        else:
+            self._daily = {k: v for k, v in self._daily.items() if k not in set(keys)}
+            self._daily.update(new)
 
     def results(self, date_from=None, date_to=None, zone=None):
         return [r for r in self._results.values()
@@ -169,6 +197,14 @@ def _filters(date_from, date_to, zone, day_col="r.deadline", zone_col="z.code"):
     return (" WHERE " + " AND ".join(where)) if where else "", params
 
 
+MIGRATIONS = (
+    ("rescheduled_at", "ALTER TABLE orders ADD COLUMN rescheduled_at DATETIME NULL AFTER reschedule_to"),
+    ("rescheduled_by", "ALTER TABLE orders ADD COLUMN rescheduled_by VARCHAR(64) NULL AFTER rescheduled_at"),
+)
+ORDER_COLS = ("o.order_no, o.channel, z.code AS zone, o.tariff, o.created_at, o.status, o.delivered_at, "
+              "o.reschedule_to, o.rescheduled_at, o.rescheduled_by")
+
+
 def _num(v):
     return None if v is None else float(v)
 
@@ -200,6 +236,14 @@ class MysqlRepository:
         def go(cur):
             for st in statements:
                 cur.execute(st)
+            # база, созданная до появления колонок переноса, дополняется ими (CREATE TABLE IF NOT EXISTS
+            # существующую таблицу не меняет)
+            cur.execute("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() "
+                        "AND TABLE_NAME = 'orders'")
+            have = {r["COLUMN_NAME"] for r in cur.fetchall()}
+            for col, ddl in MIGRATIONS:
+                if col not in have:
+                    cur.execute(ddl)
             return len(statements)
         return self._run(go)
 
@@ -233,6 +277,12 @@ class MysqlRepository:
             return frozenset(r["day"] for r in cur.fetchall())
         return self._run(go)
 
+    def working_weekends(self):
+        def go(cur):
+            cur.execute("SELECT day FROM working_weekend")
+            return frozenset(r["day"] for r in cur.fetchall())
+        return self._run(go)
+
     def start_batch(self, source, kind):
         def go(cur):
             cur.execute("INSERT INTO import_batch (source, kind) VALUES (%s, %s)", (source[:255], kind))
@@ -260,12 +310,15 @@ class MysqlRepository:
                     raise RepositoryError(f"нет зоны {o.zone}")
                 cur.execute(
                     "INSERT INTO orders (order_no, channel, zone_id, tariff, created_at, delivered_at, status, "
-                    "reschedule_to, batch_id) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) "
+                    "reschedule_to, rescheduled_at, rescheduled_by, batch_id) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
                     "ON DUPLICATE KEY UPDATE channel = VALUES(channel), zone_id = VALUES(zone_id), "
                     "tariff = VALUES(tariff), created_at = VALUES(created_at), delivered_at = VALUES(delivered_at), "
-                    "status = VALUES(status), reschedule_to = VALUES(reschedule_to), batch_id = VALUES(batch_id)",
+                    "status = VALUES(status), reschedule_to = VALUES(reschedule_to), "
+                    "rescheduled_at = VALUES(rescheduled_at), rescheduled_by = VALUES(rescheduled_by), "
+                    "batch_id = VALUES(batch_id)",
                     (o.order_no, o.channel, zone_id[o.zone], o.tariff, o.created_at, o.delivered_at, o.status,
-                     o.reschedule_to, batch_id))
+                     o.reschedule_to, o.rescheduled_at, o.rescheduled_by, batch_id))
                 added += o.order_no not in existing
                 updated += o.order_no in existing
             return added, updated
@@ -280,27 +333,71 @@ class MysqlRepository:
 
     def orders(self):
         def go(cur):
-            cur.execute("SELECT o.order_no, o.channel, z.code AS zone, o.tariff, o.created_at, o.status, "
-                        "o.delivered_at, o.reschedule_to FROM orders o JOIN zone z ON z.id = o.zone_id ORDER BY o.id")
+            cur.execute(f"SELECT {ORDER_COLS} FROM orders o JOIN zone z ON z.id = o.zone_id ORDER BY o.id")
             return [Order(**r) for r in cur.fetchall()]
         return self._run(go)
 
-    def save_results(self, results):
-        rows = [(r.order_no, r.deadline, r.outcome, r.hours, r.delay_h) for r in results]
+    def find_orders(self, order_nos):
+        order_nos = list(order_nos)
+        if not order_nos:
+            return {}
 
         def go(cur):
-            cur.execute("DELETE FROM sla_result")
+            cur.execute(f"SELECT {ORDER_COLS} FROM orders o JOIN zone z ON z.id = o.zone_id WHERE o.order_no IN ("
+                        + ", ".join(["%s"] * len(order_nos)) + ")", order_nos)
+            return {r["order_no"]: Order(**r) for r in cur.fetchall()}
+        return self._run(go)
+
+    def orders_page(self, limit, offset):
+        """Страница заказов с рассчитанным сроком и исходом - одним запросом, без загрузки всей базы."""
+        def go(cur):
+            cur.execute("SELECT COUNT(*) AS n FROM orders")
+            total = cur.fetchone()["n"]
+            cur.execute(f"SELECT {ORDER_COLS}, r.deadline, r.outcome FROM orders o JOIN zone z ON z.id = o.zone_id "
+                        "LEFT JOIN sla_result r ON r.order_id = o.id ORDER BY o.id LIMIT %s OFFSET %s",
+                        (limit, offset))
+            page = []
+            for r in cur.fetchall():
+                deadline, outcome = r.pop("deadline"), r.pop("outcome")
+                page.append((Order(**r), deadline, outcome))
+            return page, total
+        return self._run(go)
+
+    def save_results(self, results, replace=True):
+        rows = [(r.deadline, r.outcome, r.hours, r.delay_h, r.order_no) for r in results]
+
+        def go(cur):
+            if replace:
+                cur.execute("DELETE FROM sla_result")
             cur.executemany(
                 "INSERT INTO sla_result (order_id, deadline, outcome, hours, delay_h) "
-                "SELECT id, %s, %s, %s, %s FROM orders WHERE order_no = %s",
-                [(d, o, h, dl, no) for no, d, o, h, dl in rows])
+                "SELECT id, %s, %s, %s, %s FROM orders WHERE order_no = %s "
+                "ON DUPLICATE KEY UPDATE deadline = VALUES(deadline), outcome = VALUES(outcome), "
+                "hours = VALUES(hours), delay_h = VALUES(delay_h), computed_at = CURRENT_TIMESTAMP", rows)
         self._run(go)
 
-    def save_daily(self, rows):
+    def results_for(self, order_nos):
+        order_nos = list(order_nos)
+        if not order_nos:
+            return []
+
+        def go(cur):
+            cur.execute("SELECT o.order_no, z.code AS zone, r.deadline, r.outcome, r.hours, r.delay_h "
+                        "FROM sla_result r JOIN orders o ON o.id = r.order_id JOIN zone z ON z.id = o.zone_id "
+                        "WHERE o.order_no IN (" + ", ".join(["%s"] * len(order_nos)) + ")", order_nos)
+            return [SlaResult(r["order_no"], r["zone"], r["deadline"], r["outcome"], _num(r["hours"]),
+                              _num(r["delay_h"])) for r in cur.fetchall()]
+        return self._run(go)
+
+    def save_daily(self, rows, keys=None):
         def go(cur):
             cur.execute("SELECT code, id FROM zone")
             zone_id = {r["code"]: r["id"] for r in cur.fetchall()}
-            cur.execute("DELETE FROM sla_daily")
+            if keys is None:
+                cur.execute("DELETE FROM sla_daily")
+            else:
+                for day, zone in keys:
+                    cur.execute("DELETE FROM sla_daily WHERE day = %s AND zone_id = %s", (day, zone_id[zone]))
             cur.executemany(
                 "INSERT INTO sla_daily (day, zone_id, total, on_time, late, open_late, in_progress, excluded, "
                 "sla_pct, p50_h, p90_h) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",

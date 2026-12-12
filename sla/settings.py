@@ -14,6 +14,8 @@ class Settings:
     db_password: str = ""
     carrier_url: str = "http://localhost:8090"
     sla_target: float = 95.0
+    # ключи для изменения данных через API: "1c:ключ1,operator:ключ2" (имя клиента:ключ)
+    api_keys: str = ""
     # фиксированное «текущее время» для повторяемых отчётов; пусто - настоящее время
     report_now: Optional[str] = None
 
@@ -27,6 +29,15 @@ class Settings:
                 continue
             values[f.name] = int(raw) if f.type is int else float(raw) if f.type is float else raw
         return cls(**values)
+
+    def clients(self) -> dict:
+        """Ключ API -> имя клиента. Пустой словарь - изменение данных через API закрыто."""
+        result = {}
+        for item in self.api_keys.split(","):
+            name, sep, key = item.strip().partition(":")
+            if sep and name.strip() and key.strip():
+                result[key.strip()] = name.strip()
+        return result
 
     def now(self) -> datetime:
         if self.report_now:

@@ -8,6 +8,9 @@ from .domain import CHANNELS, STATUSES, TARIFFS, Order, Zone
 # все времена в системе - местное время Калининграда (UTC+2, без перехода на летнее время)
 LOCAL_TZ = timezone(timedelta(hours=2))
 MAX_DELIVERY = timedelta(days=60)
+# перенос срока по просьбе клиента - не дальше 14 календарных дней от создания заказа:
+# иначе переносом можно «спрятать» просрочку и улучшить SLA
+MAX_RESCHEDULE = timedelta(days=14)
 ORDER_NO = re.compile(r"^[A-Za-z0-9-]{1,32}$")
 FORMATS = ("%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S", "%d.%m.%Y %H:%M", "%d.%m.%Y %H:%M:%S")
 
@@ -83,8 +86,11 @@ def validate_row(row: Mapping[str, str], zones: Mapping[str, Zone], now: datetim
             errors.append("доставка позже создания более чем на 60 дней")
         if delivered > now:
             errors.append("время доставки в будущем")
-    if created and reschedule and reschedule <= created:
-        errors.append("перенос на время раньше создания")
+    if created and reschedule:
+        if reschedule <= created:
+            errors.append("перенос на время раньше создания")
+        elif reschedule - created > MAX_RESCHEDULE:
+            errors.append(f"перенос более чем на {MAX_RESCHEDULE.days} дней после создания")
 
     if errors:
         return None, errors

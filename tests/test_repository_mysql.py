@@ -74,3 +74,36 @@ def test_period_filter_in_sql(repo):
     service.recompute(repo, NOW)
     assert [r.order_no for r in repo.results(date_from=date(2026, 11, 5))] == ["B1"]
     assert [r.order_no for r in repo.results(date_to=date(2026, 11, 2))] == ["A1"]
+
+
+def test_holidays_2027_and_working_saturday_seeded(repo):
+    assert date(2027, 1, 1) in repo.holidays() and date(2027, 12, 31) in repo.holidays()
+    assert repo.working_weekends() == frozenset({date(2027, 2, 20)})
+
+
+def test_old_database_gets_reschedule_columns(repo):
+    """База, созданная до появления колонок переноса, дополняется ими при init без потери данных."""
+    service.ingest([(2, row(order_no="A1"))], repo, NOW)
+    with repo.conn.cursor() as cur:
+        cur.execute("ALTER TABLE orders DROP COLUMN rescheduled_by, DROP COLUMN rescheduled_at")
+    repo.conn.commit()
+    repo.apply_schema(SCHEMA)
+    assert [o.order_no for o in repo.orders()] == ["A1"] and repo.orders()[0].rescheduled_by is None
+
+
+def test_reschedule_who_and_when_are_stored(repo):
+    service.ingest([(2, row(order_no="A1", status="in_transit", delivered_at="",
+                            reschedule_to="2026-11-09 12:00"))], repo, NOW, actor="1c")
+    o = repo.find_orders(["A1", "НЕТ"])["A1"]
+    assert (o.rescheduled_by, o.rescheduled_at) == ("1c", NOW)
+
+
+def test_orders_page_and_partial_recompute(repo):
+    service.ingest([(2, row(order_no="A1")), (3, row(order_no="A2", delivered_at="2026-11-02 15:00"))], repo, NOW)
+    service.recompute(repo, NOW)
+    service.ingest([(2, row(order_no="A2", created_at="2026-11-05 09:00", delivered_at="2026-11-05 10:00"))],
+                   repo, NOW)
+    service.recompute_orders(repo, NOW, ["A2"])
+    page, total = repo.orders_page(1, 1)
+    assert total == 2 and page[0][0].order_no == "A2" and page[0][2] == "on_time"
+    assert [(row["day"], row["total"]) for row in repo.daily()] == [(date(2026, 11, 2), 1), (date(2026, 11, 5), 1)]

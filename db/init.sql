@@ -19,6 +19,12 @@ CREATE TABLE IF NOT EXISTS holiday (
     name VARCHAR(64) NOT NULL
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
+-- рабочие субботы и воскресенья по переносу (постановление Правительства о переносе выходных)
+CREATE TABLE IF NOT EXISTS working_weekend (
+    day  DATE        NOT NULL PRIMARY KEY,
+    name VARCHAR(64) NOT NULL
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS import_batch (
     id        INT AUTO_INCREMENT PRIMARY KEY,
     source    VARCHAR(255) NOT NULL,
@@ -38,6 +44,8 @@ CREATE TABLE IF NOT EXISTS orders (
     delivered_at  DATETIME    NULL,
     status        ENUM('delivered', 'in_transit', 'cancelled') NOT NULL,
     reschedule_to DATETIME    NULL,
+    rescheduled_at DATETIME   NULL,          -- когда последний раз изменён перенос
+    rescheduled_by VARCHAR(64) NULL,         -- кто перенёс: клиент API или файл реестра
     batch_id      INT         NULL,
     CONSTRAINT fk_orders_zone  FOREIGN KEY (zone_id)  REFERENCES zone (id),
     CONSTRAINT fk_orders_batch FOREIGN KEY (batch_id) REFERENCES import_batch (id) ON DELETE SET NULL,
@@ -81,7 +89,7 @@ CREATE TABLE IF NOT EXISTS rejected (
     CONSTRAINT fk_rejected_batch FOREIGN KEY (batch_id) REFERENCES import_batch (id) ON DELETE SET NULL
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
--- начальные данные: зоны доставки Калининграда и праздничные дни 2026 года
+-- начальные данные: зоны доставки Калининграда, праздничные дни 2026 и 2027 годов
 INSERT IGNORE INTO zone (code, name, express_hours, standard_days) VALUES
     ('CTR', 'Центральный район', 3, 1),
     ('LEN', 'Ленинградский район', 4, 1),
@@ -97,3 +105,18 @@ INSERT IGNORE INTO holiday (day, name) VALUES
     ('2026-03-09', 'Международный женский день (перенос)'), ('2026-05-01', 'Праздник Весны и Труда'),
     ('2026-05-11', 'День Победы (перенос)'), ('2026-06-12', 'День России'),
     ('2026-11-04', 'День народного единства'), ('2026-12-31', 'Перенос выходного');
+
+-- 2027 год: ст. 112 ТК РФ и постановление Правительства РФ от 17.09.2026 № 1187 «О переносе выходных дней
+-- в 2027 году» (с 2 января на 5 ноября, с 3 января на 31 декабря, с 20 февраля на 22 февраля)
+INSERT IGNORE INTO holiday (day, name) VALUES
+    ('2027-01-01', 'Новогодние каникулы'), ('2027-01-04', 'Новогодние каникулы'),
+    ('2027-01-05', 'Новогодние каникулы'), ('2027-01-06', 'Новогодние каникулы'),
+    ('2027-01-07', 'Рождество Христово'), ('2027-01-08', 'Новогодние каникулы'),
+    ('2027-02-22', 'Перенос выходного с 20 февраля'), ('2027-02-23', 'День защитника Отечества'),
+    ('2027-03-08', 'Международный женский день'), ('2027-05-03', 'Праздник Весны и Труда (перенос)'),
+    ('2027-05-10', 'День Победы (перенос)'), ('2027-06-14', 'День России (перенос)'),
+    ('2027-11-04', 'День народного единства'), ('2027-11-05', 'Перенос выходного со 2 января'),
+    ('2027-12-31', 'Перенос выходного с 3 января');
+
+INSERT IGNORE INTO working_weekend (day, name) VALUES
+    ('2027-02-20', 'Рабочая суббота (перенос на 22 февраля)');
