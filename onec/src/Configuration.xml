@@ -249,6 +249,7 @@
 			<CommonModule>ОбменССайтом</CommonModule>
 			<CommonCommand>СинхронизироватьССайтом</CommonCommand>
 			<Constant>АдресСайта</Constant>
+			<Constant>КлючAPI</Constant>
 			<Catalog>Зоны</Catalog>
 			<Catalog>Заказы</Catalog>
 			<Enum>КаналыЗаказа</Enum>
