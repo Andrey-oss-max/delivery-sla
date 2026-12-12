@@ -393,7 +393,11 @@ class MysqlRepository:
         def go(cur):
             cur.execute("SELECT code, id FROM zone")
             zone_id = {r["code"]: r["id"] for r in cur.fetchall()}
-            cur.execute("DELETE FROM sla_daily")
+            if keys is None:
+                cur.execute("DELETE FROM sla_daily")
+            else:
+                for day, zone in keys:
+                    cur.execute("DELETE FROM sla_daily WHERE day = %s AND zone_id = %s", (day, zone_id[zone]))
             cur.executemany(
                 "INSERT INTO sla_daily (day, zone_id, total, on_time, late, open_late, in_progress, excluded, "
                 "sla_pct, p50_h, p90_h) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",

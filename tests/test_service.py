@@ -58,3 +58,44 @@ def test_late_orders_sorted_by_delay():
                     (3, row(order_no="A2", delivered_at="2026-11-02 18:00"))], r, NOW)
     service.recompute(r, NOW)
     assert [x["order_no"] for x in r.late_orders()] == ["A2", "A1"]
+
+
+def test_reschedule_marks_who_and_when():
+    r = repo()
+    later = NOW.replace(hour=19)
+    service.ingest([(2, row(order_no="A1", status="in_transit", delivered_at="",
+                            reschedule_to="2026-11-09 12:00"))], r, NOW, actor="1c")
+    service.ingest([(2, row(order_no="A1", status="in_transit", delivered_at="",
+                            reschedule_to="2026-11-09 12:00"))], r, later, actor="operator")
+    o = r.find_orders(["A1"])["A1"]
+    assert (o.rescheduled_by, o.rescheduled_at) == ("1c", NOW)      # тот же перенос - отметка не меняется
+    service.ingest([(2, row(order_no="A1", status="in_transit", delivered_at="",
+                            reschedule_to="2026-11-10 12:00"))], r, later, actor="operator")
+    o = r.find_orders(["A1"])["A1"]
+    assert (o.rescheduled_by, o.rescheduled_at) == ("operator", later)
+    service.ingest([(2, row(order_no="A1"))], r, later, actor="operator")
+    assert r.find_orders(["A1"])["A1"].rescheduled_by is None       # перенос снят
+
+
+def test_file_import_records_source_as_who():
+    r = repo()
+    service.ingest([(2, row(order_no="A1", status="in_transit", delivered_at="",
+                            reschedule_to="2026-11-09 12:00"))], r, NOW, source="reestr.csv", kind="registry")
+    assert r.find_orders(["A1"])["A1"].rescheduled_by == "reestr.csv"
+
+
+def test_partial_recompute_matches_full_recompute():
+    """Пересчёт одного заказа даёт ту же сводку, что и пересчёт всей базы, - в том числе при смене дня заказа."""
+    rows = [(i, row(order_no=f"A{i}", created_at=f"2026-11-0{2 + i % 3} 10:00",
+                    delivered_at=f"2026-11-0{2 + i % 3} 1{i % 6}:00")) for i in range(2, 9)]
+    a, b = repo(), repo()
+    for r in (a, b):
+        service.ingest(rows, r, NOW)
+        service.recompute(r, NOW)
+    moved = [(2, row(order_no="A3", created_at="2026-11-05 10:00", delivered_at="2026-11-05 17:00"))]
+    service.ingest(moved, a, NOW)
+    service.recompute_orders(a, NOW, ["A3"])
+    service.ingest(moved, b, NOW)
+    service.recompute(b, NOW)
+    assert a.daily() == b.daily()
+    assert sorted(a.results(), key=lambda x: x.order_no) == sorted(b.results(), key=lambda x: x.order_no)
