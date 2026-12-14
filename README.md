@@ -90,7 +90,7 @@ flowchart LR
 V8=/opt/1cv8t/8.3.27.1688/1cv8t
 $V8 CREATEINFOBASE File="$HOME/1C_DeliverySLA"
 $V8 DESIGNER /F "$HOME/1C_DeliverySLA" /LoadConfigFromFiles "$PWD/onec/src" /UpdateDBCfg
-$V8 ENTERPRISE /F "$HOME/1C_DeliverySLA" /C "КлючAPI=Sla_1c_key_2026"            # ключ клиента 1c из .env
+$V8 ENTERPRISE /F "$HOME/1C_DeliverySLA" /C "КлючAPI=<ключ 1c из .env>"          # ключ клиента 1c из API_KEYS в .env
 $V8 ENTERPRISE /F "$HOME/1C_DeliverySLA" /C "АдресСайта=http://localhost:8000"   # если сайт не на порту 8000
 $V8 ENTERPRISE /F "$HOME/1C_DeliverySLA" /C Синхронизировать   # обмен без окон, протокол - в журнал регистрации
 ```
@@ -130,8 +130,14 @@ docker compose run --rm app python -m sla.cli report --from 2026-10-26 --to 2026
 API в заголовке `X-API-Key`. Ключи задаются в `.env` переменной `API_KEYS` в виде `имя_клиента:ключ` через запятую:
 
 ```
-API_KEYS=1c:Sla_1c_key_2026,operator:Sla_op_key_2026
+API_KEYS=1c:change_me_1c_key,operator:change_me_operator_key
 ```
+
+В `.env.example` лежат только заготовки `change_me_*`. Настоящие пароли базы и ключи API задаются в локальном `.env`,
+который в репозиторий не попадает. Сгенерировать случайное значение: `python -c "import secrets; print(secrets.token_urlsafe(24))"`.
+Если ключ `1c` поменялся, то же значение нужно записать в 1С в константу «Ключ API сайта» (меню «Сервис»).
+Пароли базы MySQL применяет только при первом создании тома, поэтому после их смены базу пересоздают:
+`docker compose down -v && docker compose up -d --build api`.
 
 | Ситуация | Ответ |
 |---|---|
@@ -141,7 +147,7 @@ API_KEYS=1c:Sla_1c_key_2026,operator:Sla_op_key_2026
 | ключ верный, `POST /api/recompute` | `200`, пересчитаны все заказы и сводки |
 
 ```bash
-curl -X POST http://localhost:8000/api/orders -H "X-API-Key: Sla_op_key_2026" -H "Content-Type: application/json" \
+curl -X POST http://localhost:8000/api/orders -H "X-API-Key: <ключ operator из .env>" -H "Content-Type: application/json" \
   -d '{"order_no":"D-1","channel":"сайт","zone":"CTR","tariff":"экспресс","created_at":"2026-11-06T09:00","status":"в пути"}'
 ```
 
